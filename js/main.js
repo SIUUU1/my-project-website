@@ -10,6 +10,7 @@
    - 스크롤 탑 버튼 노출 기준: 300px
    - 네비 배경 변경 기준: 60px
    - Intersection Observer threshold: 0.2
+   - GitHub 저장소 카드 한 번에 표시: 6개 (더 보기 클릭 시 6개씩 추가)
 ========================================================================= */
 
 /* GitHub 사용자명 (저장소 목록을 불러올 계정) */
@@ -21,6 +22,7 @@ const CONFIG = {
   navScrollThreshold: 60,  // 네비게이션 배경이 바뀌는 스크롤 위치(px)
   revealThreshold: 0.2,    // 스크롤 등장 애니메이션 임계값
   toastDuration: 10000,    // 토스트 알림이 자동으로 사라지기까지의 시간(ms)
+  repoPageSize: 6,         // GitHub 저장소 카드를 한 번에 보여줄 개수 (1·2·3열 어디서나 줄이 꽉 차도록 6)
 };
 
 /* -------------------------------------------------------------------------
@@ -504,16 +506,17 @@ const FEATURED_PROJECTS = [
     highlights: [
       "FastAPI·SQLAlchemy·PostgreSQL(pgvector)로 응급실 현황·환자 모니터링 API 구현",
       "악화 예측 모델을 마이크로서비스로 분리해 체류 1시간 후부터 매시간 향후 3시간 악화 위험을 재예측",
-      "MIMIC-IV-ED 42만 건으로 LightGBM 3-seed + Platt 보정 모델 학습(feature 100개, 환자축·시간축 누출 차단) — 양성률 2.3% 불균형에서 <strong>PR-AUC 0.664 · Recall 0.83</strong>",
+      "MIMIC-IV-ED 42만 건으로 LightGBM 3-seed + Platt 보정 모델 학습(feature 100개, 환자축·시간축 누출 차단) — 양성률 2.3% 불균형에서 <strong>AUROC 0.96 · PR-AUC 0.664 · Recall 0.83</strong>",
       "SHAP 기여도·실제 값 변화·임상적 악화 방향 <strong>3중 게이트</strong>를 통과한 신호만 위험 근거로 제시 — 방향 규칙이 없는 변수는 fail-closed",
       "데이터 드리프트(PSI)·온라인/배치 일치 검증 MLOps 모니터링과 회귀 테스트 구축 — 위험도 오차 0 검증",
       "Docker Compose·Nginx로 컨테이너화해 OCI에 자체 도메인 HTTPS 배포",
-      "4개 팀 중 2위(최우수상) · AI 인재 페스티벌 <strong>서울시장상</strong> · ‘모두의 창업’ 1라운드 진출(진행 중)",
+      "4개 팀 중 2위(최우수상) · AI 인재 페스티벌 <strong>서울시장상</strong> · ‘모두의 창업’ 1라운드 진출",
     ],
     note: "LLM 기반 기록 초안·음성 인식(STT)은 팀원과 협업",
     stack: ["FastAPI", "SQLAlchemy", "PostgreSQL", "pgvector", "LightGBM", "SHAP", "Docker Compose", "Nginx", "OCI", "MLOps"],
     links: [
       { label: "프로젝트 소개 사이트", url: "https://eron.co.kr", icon: "fa-solid fa-globe" },
+      { label: "시연 영상", url: "https://www.youtube.com/watch?v=CcFEAhlk3e0", icon: "fa-brands fa-youtube" },
     ],
   },
   {
@@ -643,14 +646,17 @@ renderFeatured();
       fetch + async/await → 로딩/성공/에러/빈 상태를 UI로 렌더링
       저장소는 생성일(created_at) 기준 최신순으로 정렬
       [보너스] 언어별 필터 버튼
+      [추가] 더 보기: 처음 6개만 보여주고, 버튼을 누를 때마다 6개씩 추가  [상태 → 렌더링 #6]
 ========================================================================= */
 const projectsView = $("#projectsView");
 const filtersBox = $("#projectFilters");
+const reposHeading = $("#reposHeading");
 
 /* 이 섹션의 상태를 한 객체로 관리 */
 const projectState = {
-  repos: [],        // 원본 데이터
-  activeLang: "all" // 현재 선택된 필터
+  repos: [],                           // 원본 데이터
+  activeLang: "all",                   // 현재 선택된 필터
+  visibleCount: CONFIG.repoPageSize,   // 지금 화면에 보여주는 저장소 개수 (더 보기로 증가)
 };
 
 /* --- 각 상태별 화면(HTML) 생성 --- */
@@ -686,33 +692,72 @@ const renderEmpty = () => {
 /* ISO 날짜 문자열 → "YYYY.MM" (예: 2026-08-13T... → 2026.08) */
 const formatMonth = (iso) => iso.slice(0, 7).replace("-", ".");
 
-/* 저장소 배열 → 카드 */
+/* 저장소 1개 → 카드 HTML */
+const repoCardHTML = ({ name, description, html_url, language, stargazers_count, forks_count, created_at }) => `
+  <article class="repo-card">
+    <h4 class="repo-card__name">
+      <a href="${html_url}" target="_blank" rel="noopener">${name}</a>
+    </h4>
+    <p class="repo-card__desc">${description ?? "설명이 없습니다."}</p>
+    <div class="repo-card__meta">
+      <span><i class="fa-regular fa-calendar"></i> ${formatMonth(created_at)}</span>
+      ${language ? `<span><span class="repo-card__lang-dot"></span>${language}</span>` : ""}
+      <span><i class="fa-solid fa-star"></i> ${stargazers_count}</span>
+      <span><i class="fa-solid fa-code-fork"></i> ${forks_count}</span>
+    </div>
+  </article>`;
+
+/* 더 보기 / 접기 버튼 HTML: 전체가 한 번에 보여줄 개수(6개) 이하이면 버튼을 만들지 않음 */
+const moreButtonHTML = (shown, total) => {
+  if (total <= CONFIG.repoPageSize) return "";
+
+  const hasMore = shown < total;
+  return `
+    <div class="projects__more">
+      <button class="btn btn--ghost" id="moreBtn" type="button">
+        ${hasMore ? `더 보기 <span class="projects__more-count">(${shown} / ${total})</span>` : "접기"}
+        <i class="fa-solid ${hasMore ? "fa-chevron-down" : "fa-chevron-up"}" aria-hidden="true"></i>
+      </button>
+    </div>`;
+};
+
+/* 저장소 배열 → 카드 (visibleCount 개수만큼만) + 더 보기 버튼 */
 const renderRepos = (repos) => {
   if (repos.length === 0) {
     renderEmpty();
     return;
   }
 
-  const cards = repos
-    .map((repo) => {
-      const { name, description, html_url, language, stargazers_count, forks_count, created_at } = repo;
-      return `
-        <article class="repo-card">
-          <h4 class="repo-card__name">
-            <a href="${html_url}" target="_blank" rel="noopener">${name}</a>
-          </h4>
-          <p class="repo-card__desc">${description ?? "설명이 없습니다."}</p>
-          <div class="repo-card__meta">
-            <span><i class="fa-regular fa-calendar"></i> ${formatMonth(created_at)}</span>
-            ${language ? `<span><span class="repo-card__lang-dot"></span>${language}</span>` : ""}
-            <span><i class="fa-solid fa-star"></i> ${stargazers_count}</span>
-            <span><i class="fa-solid fa-code-fork"></i> ${forks_count}</span>
-          </div>
-        </article>`;
-    })
-    .join("");
+  const shown = Math.min(projectState.visibleCount, repos.length);
+  const cards = repos.slice(0, shown).map(repoCardHTML).join("");
 
-  projectsView.innerHTML = `<div class="projects__grid">${cards}</div>`;
+  projectsView.innerHTML = `
+    <div class="projects__grid">${cards}</div>
+    ${moreButtonHTML(shown, repos.length)}`;
+
+  // 더 보기 버튼에 이벤트 연결 (다시 시도 버튼과 같은 방식: 렌더링할 때마다 새로 연결)
+  // event.detail: 마우스 클릭이면 클릭 횟수(1 이상), 키보드(Enter·Space)로 누르면 0
+  $("#moreBtn", projectsView)?.addEventListener("click", (event) => {
+    toggleMore(shown, repos.length, event.detail === 0);
+  });
+};
+
+/* 더 보기 / 접기 클릭 → visibleCount 변경 → 다시 렌더링
+   다시 렌더링하면 버튼이 새로 만들어져 포커스가 사라지므로, 키보드로 눌렀을 때만 포커스를 옮겨 준다
+   (마우스 클릭에서도 옮기면 카드에 포커스 테두리가 남아 거슬림) */
+const toggleMore = (shown, total, byKeyboard) => {
+  if (shown < total) {
+    // 더 보기: 6개 추가 → 새로 나타난 첫 번째 카드의 링크로 포커스 이동
+    projectState.visibleCount = shown + CONFIG.repoPageSize;
+    applyFilter();
+    if (byKeyboard) $$(".repo-card__name a", projectsView)[shown]?.focus();
+  } else {
+    // 접기: 처음 6개로 되돌리고, 길게 내려와 있던 화면을 저장소 섹션 시작점으로 올림
+    projectState.visibleCount = CONFIG.repoPageSize;
+    applyFilter();
+    reposHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (byKeyboard) $("#moreBtn", projectsView)?.focus({ preventScroll: true });
+  }
 };
 
 /* --- 필터 버튼 만들기 (언어 목록 추출) --- */
@@ -732,7 +777,8 @@ const renderFilters = (repos) => {
   // 각 버튼에 클릭 이벤트 연결 [상태 → 렌더링 #5]
   $$(".filter-btn", filtersBox).forEach((btn) => {
     btn.addEventListener("click", () => {
-      projectState.activeLang = btn.dataset.lang; // 상태 변경
+      projectState.activeLang = btn.dataset.lang;         // 상태 변경
+      projectState.visibleCount = CONFIG.repoPageSize;    // 필터를 바꾸면 다시 처음 6개부터
       updateActiveFilter();
       applyFilter(); // 화면 다시 렌더링
     });

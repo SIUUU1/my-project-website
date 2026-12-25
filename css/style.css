@@ -763,6 +763,18 @@ h4 {
   gap: var(--space-3);
 }
 
+/* 더 보기 / 접기 버튼: 카드 그리드 아래 가운데 */
+.projects__more {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-4);
+}
+
+.projects__more-count {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
 .repo-card {
   display: flex;
   flex-direction: column;
